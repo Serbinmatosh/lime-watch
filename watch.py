@@ -115,7 +115,10 @@ def find_products_in_nuxt(html, url):
     products = []
 
     for i, entry in enumerate(arr):
-        if isinstance(entry, dict) and "code" in entry and ("skus" in entry or "offers" in entry):
+        if isinstance(entry, dict) and (
+            ("code" in entry and ("skus" in entry or "offers" in entry))
+            or ("article" in entry and "sku" in entry)  # Love Republic
+        ):
             products.append(revive(arr, i, memo))
 
     return products
@@ -134,6 +137,24 @@ def product_sizes(product, mode):
     for offer in product.get("offers") or []:
         # Ekonika uses offer -> title for size, and quantity for stock
         yield str(offer.get("title", "")), (offer.get("quantity") or 0) > 0
+    for sku in product.get("sku") or []:
+        # Love Republic: size is a plain string, quantity is online stock, stock lists shops
+        online, offline = (sku.get("quantity") or 0) > 0, bool(sku.get("stock"))
+        yield str(sku.get("size", "")), {"online": online, "offline": offline, "any": online or offline}[mode]
+
+
+def matches_loverepublic(product, watch):
+    """Match by product id or article; without a code, the product id must be in the URL."""
+    code = (watch.get("code") or "").casefold()
+    ids = {str(product.get("id") or "").casefold(), (product.get("article") or "").casefold()}
+    if code:
+        if code not in ids:
+            return False
+    elif f"/{product.get('id')}/" not in watch["url"]:
+        return False
+    words = (watch.get("name") or "").casefold().split()
+    name = (product.get("name") or "").casefold()
+    return all(w in name for w in words)
 
 
 def matches_limestore(product, watch):
@@ -174,6 +195,9 @@ def parse_nuxt_data(html, watch, store_name):
         if store_name == "Ekonika":
             if not matches_ekonika(product, watch):
                 continue
+        elif store_name == "Love Republic":
+            if not matches_loverepublic(product, watch):
+                continue
         else:
             if not matches_limestore(product, watch):
                 continue
@@ -183,11 +207,15 @@ def parse_nuxt_data(html, watch, store_name):
             if color.get("value") and isinstance(color["value"], list):
                 color_name = color["value"][0].get("name", "")
             else:
-                color_name = color.get("name", "")
+                color_name = color.get("name") or color.get("colorName", "")
         else:
             color_name = str(color)
 
-        price = product.get("price_formatted") or (product.get("price") or {}).get("price") or "Price Hidden"
+        price_info = product.get("price") or {}
+        price = (
+            product.get("price_formatted") or price_info.get("price")
+            or price_info.get("formatDiscountValue") or price_info.get("formatValue") or "Price Hidden"
+        )
         stocks = list(product_sizes(product, mode))
 
         for size in sizes:
@@ -197,7 +225,7 @@ def parse_nuxt_data(html, watch, store_name):
             title = product.get("title") or product.get("name")
             desc_color = f" ({color_name})" if color_name else ""
             desc = f"{store_name}: {title}{desc_color}, size {size}, {price}"
-            results.append((f"{product.get('code')}|{wanted}", available, desc))
+            results.append((f"{product.get('code') or product.get('id')}|{wanted}", available, desc))
 
     return results
 
@@ -211,6 +239,11 @@ def check_watch(watch):
         if not html:
             return []
         return parse_nuxt_data(html, watch, "Ekonika")
+    elif "loverepublic.ru" in url.lower():
+        html = fetch_limestore(url)  # plain request works, no bot wall
+        if not html:
+            return []
+        return parse_nuxt_data(html, watch, "Love Republic")
     else:
         html = fetch_limestore(url)
         if not html:
